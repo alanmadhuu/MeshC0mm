@@ -1,3 +1,7 @@
 <resources>
     <string name="app_name">BLEprojectnew</string>
+    <string name="hint_payload">Payload (default: HI)</string>
+    <string name="btn_start_mesh">Start Mesh</string>
+    <string name="btn_send">Send</string>
+    <string name="btn_stop_mesh">Stop Mesh</string>
 </resources>

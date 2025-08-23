@@ -36,8 +36,6 @@
             android:name="com.example.bleprojectnew.service.MeshForegroundService"
             android:exported="false"
             android:foregroundServiceType="location|connectedDevice|dataSync" />
-
-
     </application>
 
 </manifest>

@@ -8,6 +8,8 @@ import com.example.bleprojectnew.ble.FrameCodec
 import kotlinx.coroutines.*
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
+import android.util.Log
+private const val TAG = "MeshRepo"
 
 class Repository(adapter: BluetoothAdapter) {
     private val scanner = FloodScanner()
@@ -21,13 +23,17 @@ class Repository(adapter: BluetoothAdapter) {
         scanner.start { bytes ->
             val frame = FrameCodec.parse(bytes) ?: return@start
             if (seen.add(frame.id)) {
+                Log.d(TAG, "RECV id=${frame.id} ttl=${frame.ttl} len=${frame.payload.size} -> rebroadcast")
                 onPayload?.invoke(frame)
 
                 scope.launch {
                     delay(Random.nextLong(80, 220)) // jitter to avoid bursts
                     FrameCodec.decrementTtl(bytes)?.let { advertiser.update(it) }
                 }
+            }else {
+                Log.d(TAG, "DROP duplicate id=${frame.id}")
             }
+
         }
     }
 
@@ -42,6 +48,9 @@ class Repository(adapter: BluetoothAdapter) {
     fun inject(payload: ByteArray, ttl: Int = 4) {
         val bytes = FrameCodec.make(payload, ttl)
         advertiser.update(bytes)
-        FrameCodec.parse(bytes)?.let { seen.add(it.id) }
+        FrameCodec.parse(bytes)?.let { f ->
+            seen.add(f.id)
+            Log.d(TAG, "INJECT id=${f.id} ttl=${f.ttl} len=${f.payload.size}")
+        }
     }
 }

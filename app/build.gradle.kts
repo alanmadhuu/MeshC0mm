@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "com.example.bleproject"
+    namespace = "com.example.bleprojectnew"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.example.bleproject"
+        applicationId = "com.example.bleprojectnew"
         minSdk = 27
         targetSdk = 36
         versionCode = 1
@@ -39,7 +39,9 @@ android {
         }
     }
 
-    buildFeatures { dataBinding = true}
+    buildFeatures { dataBinding = true
+                    viewBinding = true}
+
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
 

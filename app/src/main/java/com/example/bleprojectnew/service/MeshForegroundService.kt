@@ -5,24 +5,18 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.example.bleprojectnew.data.Repository
-import com.example.bleprojectnew.ble.Frame
 
-/**
- * Foreground service that runs the phone-only BLE flooding mesh.
- *
- * AndroidManifest (inside <application>):
- *
- * <service
- *     android:name=".service.MeshForegroundService"
- *     android:exported="false"
- *     android:foregroundServiceType="location|connectedDevice|dataSync" />
- */
 class MeshForegroundService : Service() {
 
     companion object {
@@ -35,17 +29,18 @@ class MeshForegroundService : Service() {
         private const val EXTRA_BYTES = "bytes"
         private const val EXTRA_TTL = "ttl"
 
-        /** Start this foreground service (after runtime permissions granted). */
+        private const val TAG = "MeshFGS"
+        // App-scoped broadcast action consumed by MainActivity
+        private const val ACTION_MESH_PAYLOAD = "com.example.bleprojectnew.MESH_PAYLOAD"
+
         fun start(context: Context) {
             context.startForegroundService(Intent(context, MeshForegroundService::class.java))
         }
 
-        /** Stop this foreground service. */
         fun stop(context: Context) {
             context.stopService(Intent(context, MeshForegroundService::class.java))
         }
 
-        /** Inject a small payload to be flooded by the mesh. */
         fun inject(context: Context, bytes: ByteArray, ttl: Int = 4) {
             val i = Intent(context, MeshForegroundService::class.java)
                 .setAction(ACTION_INJECT)
@@ -55,16 +50,21 @@ class MeshForegroundService : Service() {
         }
     }
 
-    private val adapter: BluetoothAdapter by lazy { BluetoothAdapter.getDefaultAdapter() }
+    private val adapter: BluetoothAdapter by lazy {
+        (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+    }
     private var repo: Repository? = null
 
     override fun onCreate() {
         super.onCreate()
+        Log.d(TAG, "onCreate()")
         createNotificationChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Build a persistent notification
+        Log.d(TAG, "onStartCommand() action=${intent?.action}")
+
+        // Launch intent for tapping the notification
         val launch = packageManager.getLaunchIntentForPackage(packageName)?.let {
             it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             PendingIntent.getActivity(
@@ -73,6 +73,14 @@ class MeshForegroundService : Service() {
             )
         }
 
+        // On Android 13+ ensure POST_NOTIFICATIONS is granted before posting FGS notif
+        if (Build.VERSION.SDK_INT >= 33 && !canPostNotifications()) {
+            Log.w(TAG, "POST_NOTIFICATIONS not granted; stopping service before startForeground()")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        // Build the ongoing notification
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setContentTitle(appName())
@@ -82,17 +90,62 @@ class MeshForegroundService : Service() {
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
 
-        // Enter foreground immediately (required on Android O+).
-        startForeground(NOTIF_ID, notification)
+        // Start as foreground immediately, explicitly selecting non-location types
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIF_ID,
+                    notification,
+                    // EXACTLY match manifest types; avoid 'location'
+                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                            or android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(NOTIF_ID, notification)
+            }
+            Log.d(TAG, "startForeground() posted")
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to post foreground notification; stopping", t)
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         // Start mesh once
         if (repo == null) {
-            repo = Repository(adapter).also { r ->
-                r.onPayload = { f: Frame ->
-                    // Hook for UI/DB/telemetry if you want.
-                    // e.g., post a LocalBroadcast or update the notification text.
+            try {
+                repo = Repository(adapter).also { r ->
+                    Log.d(TAG, "Repository created, starting mesh...")
+                    r.onPayload = { f ->
+                        try {
+                            if (canPostNotifications()) {
+                                NotificationManagerCompat.from(this).notify(
+                                    NOTIF_ID,
+                                    NotificationCompat.Builder(this, CHANNEL_ID)
+                                        .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+                                        .setContentTitle(appName())
+                                        .setContentText("Rx ttl=${f.ttl} bytes=${f.payload.size}")
+                                        .setOngoing(true)
+                                        .setContentIntent(launch)
+                                        .build()
+                                )
+                            }
+                            // UI broadcast to MainActivity
+                            sendBroadcast(
+                                Intent(ACTION_MESH_PAYLOAD)
+                                    .setPackage(packageName)
+                                    .putExtra("bytes", f.payload)
+                            )
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "Notify/broadcast failed", t)
+                        }
+                    }
+                    r.startMesh()
+                    Log.d(TAG, "Repository.startMesh() invoked")
                 }
-                r.startMesh()
+            } catch (se: SecurityException) {
+                Log.e(TAG, "Repository init SecurityException (permissions?)", se)
+            } catch (t: Throwable) {
+                Log.e(TAG, "Repository init failed", t)
             }
         }
 
@@ -100,7 +153,12 @@ class MeshForegroundService : Service() {
         if (intent?.action == ACTION_INJECT) {
             val bytes = intent.getByteArrayExtra(EXTRA_BYTES)
             val ttl = intent.getIntExtra(EXTRA_TTL, 4)
-            if (bytes != null) repo?.inject(bytes, ttl)
+            Log.d(TAG, "Inject request: ttl=$ttl len=${bytes?.size ?: -1}")
+            try {
+                if (bytes != null) repo?.inject(bytes, ttl)
+            } catch (se: SecurityException) {
+                Log.e(TAG, "Inject SecurityException", se)
+            }
         }
 
         return START_STICKY
@@ -109,7 +167,12 @@ class MeshForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        repo?.stopMesh()
+        Log.d(TAG, "onDestroy()")
+        try {
+            repo?.stopMesh()
+        } catch (t: Throwable) {
+            Log.w(TAG, "stopMesh() threw", t)
+        }
         repo = null
         super.onDestroy()
     }
@@ -118,9 +181,7 @@ class MeshForegroundService : Service() {
         val nm = NotificationManagerCompat.from(this)
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
             val channel = NotificationChannel(
-                CHANNEL_ID,
-                CHANNEL_NAME,
-                NotificationManager.IMPORTANCE_LOW
+                CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = CHANNEL_DESC
                 setShowBadge(false)
@@ -133,5 +194,16 @@ class MeshForegroundService : Service() {
         val appInfo = applicationInfo
         val labelRes = appInfo.labelRes
         return if (labelRes != 0) getString(labelRes) else appInfo.nonLocalizedLabel ?: "App"
+    }
+
+    /** True if it's safe to call NotificationManagerCompat.notify(...) */
+    private fun canPostNotifications(): Boolean {
+        return if (Build.VERSION.SDK_INT >= 33) {
+            ContextCompat.checkSelfPermission(
+                this, android.Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
     }
 }

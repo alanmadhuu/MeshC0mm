@@ -12,78 +12,220 @@ import kotlin.random.Random
 
 private const val TAG = "MeshRepo"
 
-// Option B facts:
-// - Primary ADV: Service UUID only
-// - SCAN_RSP: Service Data (payload). FloodAdvertiser clamps to ~13 bytes.
 class Repository(adapter: BluetoothAdapter) {
 
     private val scanner = FloodScanner()
     private val advertiser = FloodAdvertiser(adapter)
 
-    // De-dup frame IDs we've seen
-    private val seen = ConcurrentHashMap.newKeySet<Int>()
+    // Deduplication (frameId -> lastSeenTimestamp)
+    private val seenSet = ConcurrentHashMap<Int, Long>()
 
-    // Simple cooldown so the same frame ID isn't re-flooded too rapidly
-    private val cooldowns = ConcurrentHashMap<Int, Long>()
-    private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    // Last time this node rebroadcasted this frame
+    private val lastFlood = ConcurrentHashMap<Int, Long>()
+
+    // Retry state
+    data class RetryState(
+        var nextDelay: Long = INITIAL_BACKOFF_MS,
+        @Volatile var scheduled: Boolean = false,
+        val frameBytes: ByteArray
+    )
+    private val retryMap = ConcurrentHashMap<Int, RetryState>()
+
+    // DTN queue (store frames for later forwarding)
+    private val dtnQueue = ConcurrentHashMap<Int, ByteArray>()
 
     var onPayload: ((Frame) -> Unit)? = null
+    private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
 
     fun startMesh() {
         Log.d(TAG, "Mesh start: starting scanner")
+
         scanner.start { bytes ->
-            val frame = FrameCodec.parse(bytes) ?: return@start
+            val frame = FrameCodec.parse(bytes) ?: run {
+                Log.w(TAG, "Failed to parse incoming frame")
+                return@start
+            }
 
             val now = System.currentTimeMillis()
-            val last = cooldowns[frame.id] ?: 0L
-            val isNew = seen.add(frame.id)
-            val cooledDown = now - last >= REFLOOD_COOLDOWN_MS
+            cleanupSeenSet(now)
 
-            if (isNew || cooledDown) {
-                Log.d(TAG, "RECV id=${frame.id} ttl=${frame.ttl} len=${frame.payload.size} -> ${if (frame.ttl > 0) "rebroadcast" else "sink"}")
+            // -------------------------------------------------
+            // TRUE DEDUP: markSeen FIRST **before touching UI**
+            // -------------------------------------------------
+            val prev = seenSet.putIfAbsent(frame.id, now)
+            val isNew = prev == null
+
+            val fromSelf = dtnQueue.containsKey(frame.id)
+
+            // -------------------------------------------------
+            // UI ONLY for NEW external messages
+            // -------------------------------------------------
+            if (isNew && !fromSelf) {
                 onPayload?.invoke(frame)
-
-                if (frame.ttl > 0) {
-                    scope.launch {
-                        // jitter to avoid bursts/collisions
-                        delay(Random.nextLong(JITTER_MIN_MS, JITTER_MAX_MS))
-                        FrameCodec.decrementTtl(bytes)?.let { next ->
-                            cooldowns[frame.id] = System.currentTimeMillis()
-                            advertiser.update(next) // FloodAdvertiser clamps for Option B
-                        }
-                    }
-                }
-            } else {
-                Log.d(TAG, "DROP duplicate id=${frame.id}")
+                Log.d(TAG, "UI: FIRST external id=${frame.id}")
             }
+
+            if (frame.ttl <= 0) {
+                Log.d(TAG, "TTL zero → drop id=${frame.id}")
+                return@start
+            }
+
+            if (isNew) {
+                // -------------------------------------------------
+                // FIRST SEEN → always rebroadcast once
+                // -------------------------------------------------
+                Log.d(TAG, "FIRST SEEN → rebroadcast id=${frame.id}")
+                rebroadcast(frame.id, bytes)
+                return@start
+            }
+
+            // -----------------------------------------------------
+            // DUPLICATE PATH (UI suppressed completely)
+            // -----------------------------------------------------
+            val passedP = rollPersistence(frame.id)
+
+            if (!passedP) {
+                Log.d(TAG, "DUPLICATE → p-skip id=${frame.id}")
+
+                retryMap.putIfAbsent(frame.id, RetryState(frameBytes = bytes))
+                dtnQueue[frame.id] = bytes
+
+                scheduleRetry(frame.id)
+                return@start
+            }
+
+            // -----------------------------------------------------
+            // DUPLICATE but p passed → rebroadcast once
+            // -----------------------------------------------------
+            Log.d(TAG, "DUPLICATE → p passed → rebroadcast id=${frame.id}")
+            rebroadcast(frame.id, bytes)
+
+            retryMap.remove(frame.id)
+            dtnQueue.remove(frame.id)
         }
     }
 
     fun stopMesh() {
-        Log.d(TAG, "Mesh stop: stopping scanner/advertiser")
         scanner.stop()
         advertiser.stop()
-        seen.clear()
-        cooldowns.clear()
+        seenSet.clear()
+        lastFlood.clear()
+        retryMap.clear()
+        dtnQueue.clear()
         scope.coroutineContext.cancelChildren()
     }
 
-    /** Inject a new payload from this phone. */
     fun inject(payload: ByteArray, ttl: Int = 4) {
-        val bytes = FrameCodec.make(payload, ttl)
-        advertiser.update(bytes) // FloodAdvertiser will clamp to ~13 bytes for Option B
-        FrameCodec.parse(bytes)?.let { f ->
-            seen.add(f.id)
-            cooldowns[f.id] = System.currentTimeMillis()
-            Log.d(TAG, "INJECT id=${f.id} ttl=${f.ttl} len=${f.payload.size}")
-            // Optionally notify UI immediately:
-            onPayload?.invoke(f)
+        val msgId = Random.nextInt()
+        val bytes = FrameCodec.make(payload, ttl, msgId)
+
+        val now = System.currentTimeMillis()
+
+        // mark as seen immediately
+        seenSet[msgId] = now
+        lastFlood[msgId] = now
+        dtnQueue[msgId] = bytes
+
+        advertiser.update(bytes)
+        Log.d(TAG, "INJECT id=$msgId ttl=$ttl")
+
+        retryMap[msgId] = RetryState(frameBytes = bytes)
+    }
+
+    // -------------------------------------------------------------------
+    // Rebroadcast helpers
+    // -------------------------------------------------------------------
+    private fun rebroadcast(id: Int, bytes: ByteArray) {
+        scope.launch {
+            val jitter = Random.nextLong(JITTER_MIN_MS, JITTER_MAX_MS)
+            delay(jitter)
+
+            FrameCodec.decrementTtlCopy(bytes)?.let { next ->
+                advertiser.update(next)
+                lastFlood[id] = System.currentTimeMillis()
+                Log.d(TAG, "REBROADCAST id=$id jitter=${jitter}ms")
+
+                retryMap.remove(id)
+                dtnQueue.remove(id)
+            } ?: Log.d(TAG, "REBROADCAST aborted id=$id ttl<=1")
         }
     }
 
+    private fun rollPersistence(id: Int): Boolean {
+        val roll = Random.nextDouble()
+        val allow = roll < P_PERSISTENCE
+        Log.d(TAG, "p-persist id=$id roll=$roll result=$allow")
+        return allow
+    }
+
+    // -------------------------------------------------------------------
+    // Retry logic
+    // -------------------------------------------------------------------
+    private fun scheduleRetry(id: Int) {
+        val state = retryMap.getOrPut(id) {
+            val bytes = dtnQueue[id] ?: return
+            RetryState(frameBytes = bytes)
+        }
+
+        if (state.scheduled) {
+            Log.d(TAG, "Retry already scheduled id=$id")
+            return
+        }
+
+        val last = lastFlood[id] ?: 0L
+        val now = System.currentTimeMillis()
+
+        if (now - last < MIN_RETRY_SUPPRESSION_MS) {
+            Log.d(TAG, "Recent flood → skip retry id=$id")
+            retryMap.remove(id)
+            dtnQueue.remove(id)
+            return
+        }
+
+        state.scheduled = true
+
+        scope.launch {
+            delay(state.nextDelay)
+
+            state.scheduled = false
+
+            Log.d(TAG, "RETRY execute id=$id delay=${state.nextDelay}")
+
+            rebroadcast(id, state.frameBytes)
+
+            state.nextDelay = (state.nextDelay * BACKOFF_MULTIPLIER).toLong()
+                .coerceAtMost(MAX_BACKOFF_MS)
+        }
+    }
+
+    private fun cleanupSeenSet(now: Long) {
+        val cutoff = now - SEEN_TTL_MS
+        val iterator = seenSet.entries.iterator()
+        while (iterator.hasNext()) {
+            val e = iterator.next()
+            if (e.value < cutoff) iterator.remove()
+        }
+    }
     private companion object {
-        const val REFLOOD_COOLDOWN_MS = 400L
-        const val JITTER_MIN_MS = 80L
-        const val JITTER_MAX_MS = 220L
+        // ---------------------------------------------
+// Flooding constants
+// ---------------------------------------------
+        private const val P_PERSISTENCE = 0.5        // 50% chance for duplicates
+        private const val JITTER_MIN_MS = 50L
+        private const val JITTER_MAX_MS = 250L
+
+        // ---------------------------------------------
+// Retry / Backoff constants
+// ---------------------------------------------
+        private const val INITIAL_BACKOFF_MS = 1000L       // 1 sec
+        private const val BACKOFF_MULTIPLIER = 2.0         // exponential growth
+        private const val MAX_BACKOFF_MS = 15000L          // cap at 15 sec
+        private const val MIN_RETRY_SUPPRESSION_MS = 3000L // don't retry if rebroadcasted recently
+
+        // ---------------------------------------------
+// TTL Enforcement
+// ---------------------------------------------
+        private const val SEEN_TTL_MS = 7
+
     }
 }

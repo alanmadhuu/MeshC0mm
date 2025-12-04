@@ -9,10 +9,14 @@ data class Frame(val id: Int, val ttl: Int, val payload: ByteArray)
 object FrameCodec {
     private const val VERSION: Byte = 1
 
-    fun make(payload: ByteArray, ttl: Int): ByteArray {
-        val id = Random.nextInt()
+    /** Make a frame with a given id (for stable deduplication) */
+    fun make(payload: ByteArray, ttl: Int, id: Int? = null): ByteArray {
+        val frameId = id ?: Random.nextInt()
         val bb = ByteBuffer.allocate(1 + 4 + 1 + payload.size).order(ByteOrder.LITTLE_ENDIAN)
-        bb.put(VERSION); bb.putInt(id); bb.put(ttl.toByte()); bb.put(payload)
+        bb.put(VERSION)
+        bb.putInt(frameId)
+        bb.put(ttl.toByte())
+        bb.put(payload)
         return bb.array()
     }
 
@@ -22,15 +26,21 @@ object FrameCodec {
         if (bb.get() != VERSION) return null
         val id = bb.int
         val ttl = bb.get().toInt() and 0xFF
-        return Frame(id, ttl, ByteArray(bb.remaining()).also { bb.get(it) })
+        val payload = ByteArray(bb.remaining()).also { bb.get(it) }
+        return Frame(id, ttl, payload)
     }
 
-    fun decrementTtl(bytes: ByteArray): ByteArray? {
+    /**
+     * Decrement TTL and return a **new** byte array with updated ttl.
+     * Returns null when ttl <= 1 (i.e. should not rebroadcast).
+     */
+    fun decrementTtlCopy(bytes: ByteArray): ByteArray? {
         val f = parse(bytes) ?: return null
         if (f.ttl <= 1) return null
-        val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        bb.position(1 + 4)
-        bb.put((f.ttl - 1).toByte())
-        return bytes
+        val newBytes = bytes.copyOf()
+        // position for ttl is 1 + 4
+        val pos = 1 + 4
+        newBytes[pos] = (f.ttl - 1).toByte()
+        return newBytes
     }
 }

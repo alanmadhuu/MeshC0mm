@@ -207,25 +207,20 @@ class Repository(adapter: BluetoothAdapter) {
         }
     }
     private companion object {
-        // ---------------------------------------------
-// Flooding constants
-// ---------------------------------------------
-        private const val P_PERSISTENCE = 0.5        // 50% chance for duplicates
+        // Flooding constants
+        private const val P_PERSISTENCE = 0.5
         private const val JITTER_MIN_MS = 50L
         private const val JITTER_MAX_MS = 250L
 
-        // ---------------------------------------------
-// Retry / Backoff constants
-// ---------------------------------------------
-        private const val INITIAL_BACKOFF_MS = 1000L       // 1 sec
-        private const val BACKOFF_MULTIPLIER = 2.0         // exponential growth
-        private const val MAX_BACKOFF_MS = 15000L          // cap at 15 sec
-        private const val MIN_RETRY_SUPPRESSION_MS = 3000L // don't retry if rebroadcasted recently
+        // Retry / Backoff constants
+        private const val INITIAL_BACKOFF_MS = 1000L
+        private const val BACKOFF_MULTIPLIER = 2.0
+        private const val MAX_BACKOFF_MS = 15000L
+        private const val MIN_RETRY_SUPPRESSION_MS = 3000L
 
-        // ---------------------------------------------
-// TTL Enforcement
-// ---------------------------------------------
-        private const val SEEN_TTL_MS = 7
-
+        // TTL & dedup
+        private const val SEEN_TTL_MS = 30_000L     // keep seen IDs for 30 seconds
+        private const val MAX_TTL_MS = 10_000L      // safety cap (not used directly but kept from earlier)
     }
+
 }

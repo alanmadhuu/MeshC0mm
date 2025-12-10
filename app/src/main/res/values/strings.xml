@@ -1,3 +1,20 @@
 <resources>
     <string name="app_name">BLEprojectnew</string>
+    <string name="hint_payload">Payload (default: HI)</string>
+    <string name="btn_start_mesh">Start Mesh</string>
+    <string name="btn_send">Send</string>
+    <string name="btn_stop_mesh">Stop Mesh</string>
+    <string name="status_idle">Idle</string>
+    <string name="status_running">Running</string>
+    <string name="status_stopped">Stopped</string>
+
+    <string name="toast_bt_perms_required">Bluetooth permissions are required.</string>
+    <string name="toast_turn_on_bt">Turn on Bluetooth then try again.</string>
+    <string name="toast_grant_nearby">Grant Nearby devices permissions.</string>
+    <string name="toast_allow_notifications">Allow notifications for foreground service.</string>
+
+    <string name="log_started">Started mesh service</string>
+    <string name="log_stopped">Stopped mesh service</string>
+    <string name="log_sending">Sending: %1$s</string>
+    <string name="log_rx_ui">RX UI: %1$s</string>
 </resources>

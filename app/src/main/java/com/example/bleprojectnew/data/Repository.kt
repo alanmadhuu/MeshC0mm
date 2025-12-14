@@ -34,19 +34,16 @@ class Repository(adapter: BluetoothAdapter) {
 
         // Start BLE scanning
         scanner.start { bytes ->
-            val frame = FrameCodec.parse(bytes) ?: run{
-                Log.w(TAG, "Failed to parse incoming frame")
-                return@start
-            }
+            val frame = FrameCodec.parse(bytes) ?: return@start
 
-            // Forward to DTN layer
             scope.launch {
-                dtnManager.onReceive(frame)
+                val delivered = dtnManager.onReceive(frame)
+                if (delivered) {
+                    onPayload?.invoke(frame)   // ✅ UI fires ONCE
+                }
             }
-            // UI gets only FIRST external deliveries
-            onPayload?.invoke(frame)
-
         }
+
     }
 
     fun stopMesh() {

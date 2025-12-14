@@ -1,5 +1,6 @@
 package com.example.bleprojectnew.data.dtn
 
+import android.util.Log
 import com.example.bleprojectnew.ble.Frame
 import com.example.bleprojectnew.ble.FrameCodec
 import kotlinx.coroutines.*
@@ -27,11 +28,15 @@ class DTNManager(
     )
 
     private val mutex = Mutex()
-
     private val queue = LinkedHashMap<Int, DTNBundle>()
     private val seen = HashMap<Int, Long>()
 
-    private val SEEN_TTL_MS = 2 * 60 * 1000L
+    /* =========================
+       Time-based safety limits
+       ========================= */
+
+    private val SEEN_TTL_MS = 2 * 60 * 1000L       // dedup window
+    private val BUNDLE_LIFETIME_MS = 60 * 1000L   // emergency-safe expiry
 
     /* =========================
        Scheduler Parameters
@@ -45,47 +50,71 @@ class DTNManager(
        Public API
        ========================= */
 
-    /** Call this when a BLE frame is received */
-    suspend fun onReceive(frame: Frame) {
+    /**
+     * Called when a BLE frame is received.
+     * Returns true ONLY if this is the first valid delivery.
+     */
+    suspend fun onReceive(frame: Frame): Boolean {
         mutex.withLock {
             cleanupSeen()
 
-            if (seen.containsKey(frame.id)) return
+            // 🔒 Dedup
+            if (seen.containsKey(frame.id)) {
+                Log.d("DTN", "DROP duplicate id=${frame.id}")
+                return false
+            }
+
+            // ⛔ TTL exhausted
+            if (frame.ttl <= 1) {
+                Log.d("DTN", "DROP ttl-expired id=${frame.id}")
+                seen[frame.id] = System.currentTimeMillis()
+                return false
+            }
+
+            // ✅ First delivery
+            Log.d("DTN", "DELIVER to app id=${frame.id} ttl=${frame.ttl}")
+
             seen[frame.id] = System.currentTimeMillis()
 
-            if (!queue.containsKey(frame.id)) {
-                enqueueInternal(
-                    DTNBundle(
-                        frameId = frame.id,
-                        ttl = frame.ttl,
-                        priority = frame.priority,
-                        payload = frame.payload
-                    )
+            // 🔑 TTL is consumed HERE (on receive, not transmit)
+            val forwardedTtl = frame.ttl - 1
+
+            enqueueInternal(
+                DTNBundle(
+                    frameId = frame.id,
+                    ttl = forwardedTtl,
+                    priority = frame.priority,
+                    payload = frame.payload
                 )
-            }
+            )
+
+            return true
         }
     }
 
-    /** Inject locally generated frame into DTN (USED BY Repository) */
+    /**
+     * Inject locally created frame.
+     * TTL is NOT decremented here.
+     */
     fun inject(frame: Frame, priority: Int = 1) {
         val now = System.currentTimeMillis()
 
         scope.launch {
             mutex.withLock {
-                // Mark as seen immediately (prevents self-loop)
+                // Prevent self-loop
                 seen[frame.id] = now
 
-                if (!queue.containsKey(frame.id)) {
-                    enqueueInternal(
-                        DTNBundle(
-                            frameId = frame.id,
-                            ttl = frame.ttl,
-                            priority = priority,
-                            payload = frame.payload,
-                            createdAt = now
-                        )
+                enqueueInternal(
+                    DTNBundle(
+                        frameId = frame.id,
+                        ttl = frame.ttl,
+                        priority = priority,
+                        payload = frame.payload,
+                        createdAt = now
                     )
-                }
+                )
+
+                Log.d("DTN", "INJECT id=${frame.id} ttl=${frame.ttl}")
             }
         }
     }
@@ -100,7 +129,7 @@ class DTNManager(
         }
     }
 
-    /** Stop everything (optional) */
+    /** Stop everything */
     fun stop() {
         scope.cancel()
     }
@@ -112,7 +141,20 @@ class DTNManager(
     private suspend fun transmitOnce() {
         val bundle = pickNextBundle() ?: return
 
+        // Probabilistic flooding
         if (Random.nextDouble() > P_PERSISTENCE) return
+
+        // Time-based safety expiry
+        if (System.currentTimeMillis() - bundle.createdAt > BUNDLE_LIFETIME_MS) {
+            Log.d("DTN", "DROP time-expired id=${bundle.frameId}")
+            mutex.withLock { queue.remove(bundle.frameId) }
+            return
+        }
+
+        Log.d(
+            "DTN",
+            "TX id=${bundle.frameId} ttl=${bundle.ttl} prio=${bundle.priority}"
+        )
 
         val frameBytes = FrameCodec.make(
             payload = bundle.payload,
@@ -121,19 +163,10 @@ class DTNManager(
             id = bundle.frameId
         )
 
-        val updated = FrameCodec.decrementTtlCopy(frameBytes)
+        advertise(frameBytes)
 
-        if (updated != null) {
-            advertise(updated)
-
-            mutex.withLock {
-                bundle.ttl -= 1
-                bundle.lastTxAt = System.currentTimeMillis()
-            }
-        } else {
-            mutex.withLock {
-                queue.remove(bundle.frameId)
-            }
+        mutex.withLock {
+            bundle.lastTxAt = System.currentTimeMillis()
         }
     }
 
@@ -163,7 +196,10 @@ class DTNManager(
             )
             .firstOrNull()
 
-        worst?.let { queue.remove(it.frameId) }
+        worst?.let {
+            Log.d("DTN", "DROP queue-full id=${it.frameId}")
+            queue.remove(it.frameId)
+        }
     }
 
     private fun cleanupSeen() {

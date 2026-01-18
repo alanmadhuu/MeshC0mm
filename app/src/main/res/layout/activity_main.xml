@@ -3,19 +3,13 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- If you plan to use Data Binding variables or import types, define them here -->
-    <!-- <data> -->
-    <!--     <variable -->
-    <!--         name="viewModel" -->
-    <!--         type="com.example.bleproject.ui.MainViewModel" /> -->
-    <!-- </data> -->
-
     <androidx.constraintlayout.widget.ConstraintLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:padding="16dp"
         tools:context=".ui.MainActivity">
 
+        <!-- Status label -->
         <TextView
             android:id="@+id/text_status_label"
             android:layout_width="wrap_content"
@@ -25,73 +19,92 @@
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent" />
 
+        <!-- Status value -->
         <TextView
             android:id="@+id/text_status_value"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginStart="8dp"
             android:textAppearance="@style/TextAppearance.AppCompat.Medium"
-            app:layout_constraintBaseline_toBaselineOf="@+id/text_status_label"
-            app:layout_constraintStart_toEndOf="@+id/text_status_label"
+            app:layout_constraintBaseline_toBaselineOf="@id/text_status_label"
+            app:layout_constraintStart_toEndOf="@id/text_status_label"
             app:layout_constraintEnd_toEndOf="parent"
-            tools:text="Scanning..." />
+            tools:text="Idle" />
 
+        <!-- Start button -->
         <Button
             android:id="@+id/btn_start"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
             android:text="Start Mesh Service"
-            app:layout_constraintTop_toBottomOf="@+id/text_status_label"
+            app:layout_constraintTop_toBottomOf="@id/text_status_label"
             app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintEnd_toStartOf="@+id/guideline_vertical"
-            android:layout_marginEnd="8dp"/>
+            app:layout_constraintEnd_toStartOf="@id/guideline_vertical"
+            android:layout_marginEnd="8dp" />
 
+        <!-- Stop button -->
         <Button
             android:id="@+id/btn_stop"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:text="Stop Mesh Service"
-            app:layout_constraintTop_toTopOf="@+id/btn_start"
-            app:layout_constraintStart_toEndOf="@+id/guideline_vertical"
+            app:layout_constraintTop_toTopOf="@id/btn_start"
+            app:layout_constraintStart_toEndOf="@id/guideline_vertical"
             app:layout_constraintEnd_toEndOf="parent"
-            android:layout_marginStart="8dp"/>
+            android:layout_marginStart="8dp" />
 
+        <!-- Vertical guideline -->
         <androidx.constraintlayout.widget.Guideline
             android:id="@+id/guideline_vertical"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            app:layout_constraintGuide_percent="0.5"/>
+            app:layout_constraintGuide_percent="0.5" />
 
+        <!-- Payload input -->
         <EditText
             android:id="@+id/edit_payload"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
-            android:hint="Enter payload to send"
+            android:hint="Enter text payload"
             android:inputType="text"
-            app:layout_constraintTop_toBottomOf="@+id/btn_start"
+            app:layout_constraintTop_toBottomOf="@id/btn_start"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintEnd_toEndOf="parent" />
 
+        <!-- Send GPS -->
         <Button
-            android:id="@+id/btn_send"
-            android:layout_width="match_parent"
+            android:id="@+id/btnSend"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="Send Data"
-            app:layout_constraintTop_toBottomOf="@+id/edit_payload"
+            android:layout_marginTop="12dp"
+            android:text="Send GPS"
+            app:layout_constraintTop_toBottomOf="@id/edit_payload"
             app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintEnd_toEndOf="parent" />
+            app:layout_constraintEnd_toStartOf="@id/guideline_vertical"
+            android:layout_marginEnd="8dp" />
 
+        <!-- Send Text -->
+        <Button
+            android:id="@+id/btnSendText"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:text="Send Text"
+            app:layout_constraintTop_toTopOf="@id/btnSend"
+            app:layout_constraintStart_toEndOf="@id/guideline_vertical"
+            app:layout_constraintEnd_toEndOf="parent"
+            android:layout_marginStart="8dp" />
+
+        <!-- Logs -->
         <ScrollView
             android:id="@+id/scroll_view_logs"
             android:layout_width="0dp"
             android:layout_height="0dp"
             android:layout_marginTop="16dp"
             android:background="#E0E0E0"
-            app:layout_constraintTop_toBottomOf="@+id/btn_send"
+            app:layout_constraintTop_toBottomOf="@id/btnSend"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintBottom_toBottomOf="parent">
@@ -102,7 +115,7 @@
                 android:layout_height="wrap_content"
                 android:padding="8dp"
                 android:textAppearance="@style/TextAppearance.AppCompat.Small"
-                tools:text="Log messages will appear here...\nAnother log message...\nAnd one more for scrolling..." />
+                tools:text="Log messages will appear here..." />
         </ScrollView>
 
     </androidx.constraintlayout.widget.ConstraintLayout>

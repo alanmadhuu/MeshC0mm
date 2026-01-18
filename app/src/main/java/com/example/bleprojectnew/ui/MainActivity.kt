@@ -19,18 +19,24 @@ import androidx.core.content.ContextCompat
 import com.example.bleprojectnew.R
 import com.example.bleprojectnew.databinding.ActivityMainBinding
 import com.example.bleprojectnew.service.MeshForegroundService
+import com.example.bleprojectnew.util.GpsCodec
+import com.example.bleprojectnew.util.GpsProvider
 import com.example.bleprojectnew.util.PermissionHelper
+import com.example.bleprojectnew.util.TextCodec
 
 private const val ACTION_MESH_PAYLOAD = "com.example.bleprojectnew.MESH_PAYLOAD"
+private const val REQ_GPS_PERMISSION = 300
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
 
-    // BluetoothManager -> Adapter
+    // Bluetooth adapter
     private val btAdapter: BluetoothAdapter? by lazy {
         (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
     }
+
+    /* ---------------- Permissions ---------------- */
 
     private val requestPerms = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -47,47 +53,135 @@ class MainActivity : AppCompatActivity() {
 
     private val enableBt = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
-    ) { /* optional re-check */ }
+    ) { }
 
-    // Receive frames from service, append to UI log
+    /* ---------------- RX from Mesh ---------------- */
+
     private val rx = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
-            if (i.action == ACTION_MESH_PAYLOAD) {
-                val bytes = i.getByteArrayExtra("bytes") ?: return
-                val s = runCatching { String(bytes) }.getOrElse { bytes.joinToString(",") }
-                binding.textLogs.append(getString(R.string.log_rx_ui, s) + "\n")
+            if (i.action != ACTION_MESH_PAYLOAD) return
+
+            val bytes = i.getByteArrayExtra("bytes") ?: return
+
+            val gps = GpsCodec.decode(bytes)
+            if (gps != null) {
+                binding.textLogs.append(
+                    "📍 RX GPS: ${gps.first}, ${gps.second}\n"
+                )
+                return
             }
+
+            val text = TextCodec.decode(bytes)
+            if (text != null) {
+                binding.textLogs.append("📨 RX TEXT: $text\n")
+                return
+            }
+
+            binding.textLogs.append(
+                "📦 RX Unknown packet (${bytes.size} bytes)\n"
+            )
         }
     }
+
+    /* ---------------- Lifecycle ---------------- */
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        val gpsProvider = GpsProvider(this)
+
         binding.textStatusValue.text = getString(R.string.status_idle)
 
-        // Request runtime permissions early
+        // Ask permissions early
         requestPerms.launch(PermissionHelper.required())
 
+        /* -------- Start mesh -------- */
         binding.btnStart.setOnClickListener {
             if (!ensureAllPreconditions()) return@setOnClickListener
+
             MeshForegroundService.start(this)
             binding.textStatusValue.text = getString(R.string.status_running)
             binding.textLogs.append(getString(R.string.log_started) + "\n")
         }
 
+        /* -------- Stop mesh -------- */
         binding.btnStop.setOnClickListener {
             MeshForegroundService.stop(this)
             binding.textStatusValue.text = getString(R.string.status_stopped)
             binding.textLogs.append(getString(R.string.log_stopped) + "\n")
         }
 
-        binding.btnSend.setOnClickListener {
-            val payload = binding.editPayload.text.toString().ifEmpty { "HI" }
-            MeshForegroundService.inject(this, payload.toByteArray(), ttl = 4)
-            binding.textLogs.append(getString(R.string.log_sending, payload) + "\n")
+        /* -------- Send TEXT packet -------- */
+        binding.btnSendText.setOnClickListener {
+            val text = binding.editPayload.text.toString()
+            if (text.isBlank()) return@setOnClickListener
+
+            val payload = TextCodec.encode(text)
+            MeshForegroundService.inject(this, payload, ttl = 4)
+
+            binding.textLogs.append("📤 Sent TEXT: $text\n")
             binding.editPayload.text?.clear()
+        }
+
+        /* -------- Send GPS packet -------- */
+        binding.btnSend.setOnClickListener {
+
+            if (ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.ACCESS_FINE_LOCATION
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                requestPermissions(
+                    arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    ),
+                    REQ_GPS_PERMISSION
+                )
+                Toast.makeText(this, "Grant location permission to send GPS", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+
+            gpsProvider.getOnce { loc ->
+                if (loc == null) {
+                    Toast.makeText(this, "GPS not available", Toast.LENGTH_SHORT).show()
+                    return@getOnce
+                }
+
+                val payload = GpsCodec.encode(loc.latitude, loc.longitude)
+                MeshForegroundService.inject(this, payload, ttl = 4)
+
+                binding.textLogs.append(
+                    "📡 Sent GPS: ${loc.latitude}, ${loc.longitude}\n"
+                )
+            }
+        }
+    }
+
+    /* ✅ ADDED: permission result handler (minimal & safe) */
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+
+        if (requestCode == REQ_GPS_PERMISSION) {
+            if (grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
+                Toast.makeText(
+                    this,
+                    "Location permission granted. Tap Send GPS again.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                Toast.makeText(
+                    this,
+                    "Location permission denied. GPS sending disabled.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         }
     }
 
@@ -95,7 +189,6 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         val filter = IntentFilter(ACTION_MESH_PAYLOAD)
         if (Build.VERSION.SDK_INT >= 33) {
-            // API 33+: must specify export flag
             registerReceiver(rx, filter, RECEIVER_NOT_EXPORTED)
         } else {
             @Suppress("UnspecifiedRegisterReceiverFlag")
@@ -108,26 +201,22 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
-    // ---------- Preconditions & permission helpers ----------
+    /* ---------------- Preconditions ---------------- */
 
     private fun deviceSupportsBle(): Boolean =
         packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)
 
     private fun ensureAllPreconditions(): Boolean {
-        // 1) Device capability
         if (!deviceSupportsBle()) {
-            Toast.makeText(this, "BLE not supported on this device", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "BLE not supported", Toast.LENGTH_LONG).show()
             return false
         }
 
-        // 2) Adapter presence (very rare null, but defensive)
-        val adapter = btAdapter
-        if (adapter == null) {
-            Toast.makeText(this, "Bluetooth adapter not available", Toast.LENGTH_LONG).show()
+        val adapter = btAdapter ?: run {
+            Toast.makeText(this, "Bluetooth adapter unavailable", Toast.LENGTH_LONG).show()
             return false
         }
 
-        // 3) Bluetooth ON
         if (!adapter.isEnabled) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 enableBt.launch(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
@@ -138,14 +227,12 @@ class MainActivity : AppCompatActivity() {
             return false
         }
 
-        // 4) Nearby Devices permissions
         if (!hasNearbyDevicesPermissions()) {
             requestPerms.launch(PermissionHelper.required())
             Toast.makeText(this, getString(R.string.toast_grant_nearby), Toast.LENGTH_SHORT).show()
             return false
         }
 
-        // 5) Notifications (for updating the ongoing FGS notification on Rx)
         if (!hasNotificationsPermission()) {
             maybeRequestNotifications()
             Toast.makeText(this, getString(R.string.toast_allow_notifications), Toast.LENGTH_SHORT).show()
@@ -167,10 +254,7 @@ class MainActivity : AppCompatActivity() {
                 this, Manifest.permission.BLUETOOTH_CONNECT
             ) == PackageManager.PERMISSION_GRANTED
             scan && adv && conn
-        } else {
-            // On <31 you may rely on legacy BT + (optionally) fine location if scanning
-            true
-        }
+        } else true
     }
 
     private fun hasNotificationsPermission(): Boolean {
@@ -182,9 +266,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun maybeRequestNotifications() {
-        if (Build.VERSION.SDK_INT >= 33 &&
+        if (
+            Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(
-                this, Manifest.permission.POST_NOTIFICATIONS
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
             ) != PackageManager.PERMISSION_GRANTED
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 200)

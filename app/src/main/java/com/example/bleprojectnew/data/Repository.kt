@@ -61,8 +61,10 @@ class Repository(adapter: BluetoothAdapter) {
         val frameBytes = FrameCodec.make(payload, ttl, priority)
         val frame = FrameCodec.parse(frameBytes) ?: return
 
-        dtnManager.inject(frame, priority)
+        // ✅ FIX: pass only frame
+        dtnManager.inject(frame)
 
         Log.d(TAG, "INJECT id=${frame.id} ttl=$ttl prio=$priority")
     }
+
 }

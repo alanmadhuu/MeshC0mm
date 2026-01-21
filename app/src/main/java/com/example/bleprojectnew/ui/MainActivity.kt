@@ -3,10 +3,7 @@ package com.example.bleprojectnew.ui
 import android.Manifest
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
+import android.content.*
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -20,7 +17,8 @@ import com.example.bleprojectnew.databinding.ActivityMainBinding
 import com.example.bleprojectnew.service.MeshForegroundService
 import com.example.bleprojectnew.util.*
 
-private const val ACTION_MESH_PAYLOAD = "com.example.bleprojectnew.MESH_PAYLOAD"
+private const val ACTION_MESH_PAYLOAD =
+    "com.example.bleprojectnew.MESH_PAYLOAD"
 
 class MainActivity : AppCompatActivity() {
 
@@ -31,58 +29,58 @@ class MainActivity : AppCompatActivity() {
         (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
     }
 
-    private val requestPerms = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { maybeRequestNotifications() }
+    private val requestPerms =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            maybeRequestNotifications()
+        }
 
-    private val enableBt = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) {}
+    private val enableBt =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
 
     // ================= RX =================
     private val rx = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             if (i.action != ACTION_MESH_PAYLOAD) return
 
-            val payload = i.getByteArrayExtra("bytes") ?: return
-            if (payload.isEmpty()) return
-
-            val type = payload[0]
+            val bytes = i.getByteArrayExtra("bytes") ?: return
+            if (bytes.isEmpty()) return
 
             binding.textLogs.append(
-                "📦 RX packet type=$type len=${payload.size}\n"
+                "HEX: ${bytes.joinToString(" ") { "%02X".format(it) }}\n"
             )
 
-            when (type) {
+            when (bytes[0]) {
 
-                PacketType.TEXT -> {
-                    TextCodec.decode(payload)?.let {
-                        binding.textLogs.append("📨 RX TEXT: $it\n")
-                    } ?: binding.textLogs.append("❌ TEXT decode failed\n")
-                }
-
-                PacketType.GPS -> {
-                    ReferenceCodec.decode(payload)?.let { (lat, lon) ->
+                // ✅ CONTROL GPS REF (NO DTN)
+                PacketType.GPS_REF_CTRL -> {
+                    ReferenceCodec.decode(bytes)?.let { (lat, lon) ->
                         GpsReferenceManager.updateIfBetter(
                             lat, lon, System.currentTimeMillis()
                         )
                         binding.textLogs.append(
-                            "📌 GPS ANCHOR RX: $lat, $lon\n"
+                            "📌 GPS REF CTRL RX: $lat, $lon\n"
                         )
-                    } ?: binding.textLogs.append("❌ GPS REF decode failed\n")
+                    } ?: binding.textLogs.append(
+                        "❌ GPS REF CTRL decode failed\n"
+                    )
+                }
+
+                // ⬇️ DTN PAYLOADS
+                PacketType.TEXT -> {
+                    TextCodec.decode(bytes)?.let {
+                        binding.textLogs.append("📨 RX TEXT: $it\n")
+                    } ?: binding.textLogs.append("❌ TEXT decode failed\n")
                 }
 
                 PacketType.GPS_REL -> {
-                    RelativeGpsCodec.decode(payload)?.let { (lat, lon) ->
-                        binding.textLogs.append(
-                            "📍 GPS REL RX: $lat, $lon\n"
-                        )
+                    RelativeGpsCodec.decode(bytes)?.let { (lat, lon) ->
+                        binding.textLogs.append("📍 GPS REL RX: $lat, $lon\n")
                     } ?: binding.textLogs.append("❌ GPS REL decode failed\n")
                 }
 
                 else -> {
                     binding.textLogs.append(
-                        "⚠️ Unknown packet type=$type (ignored)\n"
+                        "❓ Unknown packet type=${bytes[0]}\n"
                     )
                 }
             }
@@ -100,7 +98,7 @@ class MainActivity : AppCompatActivity() {
         binding.textStatusValue.text = getString(R.string.status_idle)
         requestPerms.launch(PermissionHelper.required())
 
-        // ▶ START MESH
+        // ▶ START
         binding.btnStart.setOnClickListener {
             if (!ensureAllPreconditions()) return@setOnClickListener
             MeshForegroundService.start(this)
@@ -109,7 +107,7 @@ class MainActivity : AppCompatActivity() {
             binding.textLogs.append("▶ Mesh started\n")
         }
 
-        // ⏹ STOP MESH
+        // ⏹ STOP
         binding.btnStop.setOnClickListener {
             MeshForegroundService.stop(this)
             meshStarted = false
@@ -119,8 +117,6 @@ class MainActivity : AppCompatActivity() {
 
         // 📡 SEND GPS
         binding.btnSend.setOnClickListener {
-
-            binding.textLogs.append("🛰 SEND GPS clicked\n")
 
             if (!meshStarted) {
                 Toast.makeText(this, "Start mesh first", Toast.LENGTH_SHORT).show()
@@ -140,63 +136,32 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
 
-            binding.textLogs.append("🛰 Requesting GPS fix...\n")
-
             gpsProvider.getOnce { loc ->
                 runOnUiThread {
-
                     if (loc == null) {
-                        binding.textLogs.append(
-                            "❌ GPS fix timeout / unavailable\n"
-                        )
+                        binding.textLogs.append("❌ GPS unavailable\n")
                         return@runOnUiThread
                     }
 
-                    binding.textLogs.append("✅ GPS fix acquired\n")
-
                     val lat = loc.latitude
                     val lon = loc.longitude
-                    val now = System.currentTimeMillis()
 
-                    // 📌 Anchor first
+                    // ✅ CONTROL GPS REFERENCE (ONE-TIME)
+                    // 🔧 FIX: GPS reference uses CONTROL plane
                     if (!GpsReferenceManager.isSet()) {
-                        MeshForegroundService.inject(
+                        MeshForegroundService.sendControl(
                             this,
-                            ReferenceCodec.encode(lat, lon),
-                            ttl = 12
+                            ReferenceCodec.encode(lat, lon)
                         )
-                        GpsReferenceManager.updateIfBetter(lat, lon, now)
-                        binding.textLogs.append("📌 Anchor broadcast\n")
+                        binding.textLogs.append("📌 GPS REF CTRL sent\n")
                     }
 
-                    // 📍 Relative GPS
+                    // DTN relative GPS stays SAME
                     RelativeGpsCodec.encode(lat, lon)?.let {
                         MeshForegroundService.inject(this, it, ttl = 4)
-                        binding.textLogs.append(
-                            "📡 Sent GPS: $lat, $lon\n"
-                        )
-                    } ?: binding.textLogs.append("❌ GPS out of range\n")
+                    }
                 }
             }
-        }
-
-        // 📨 SEND TEXT
-        binding.btnSendText.setOnClickListener {
-            if (!meshStarted) {
-                Toast.makeText(this, "Start mesh first", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-
-            val text = binding.editPayload.text.toString().ifEmpty { "HI" }
-
-            MeshForegroundService.inject(
-                this,
-                TextCodec.encode(text),
-                ttl = 4
-            )
-
-            binding.textLogs.append("📨 Sent TEXT: $text\n")
-            binding.editPayload.text?.clear()
         }
     }
 
@@ -204,10 +169,9 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         val filter = IntentFilter(ACTION_MESH_PAYLOAD)
-
-        if (Build.VERSION.SDK_INT >= 33) {
+        if (Build.VERSION.SDK_INT >= 33)
             registerReceiver(rx, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
+        else {
             @Suppress("UnspecifiedRegisterReceiverFlag")
             registerReceiver(rx, filter)
         }
@@ -219,30 +183,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ================= Helpers =================
-    private fun deviceSupportsBle(): Boolean =
-        packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)
-
     private fun ensureAllPreconditions(): Boolean {
-        if (!deviceSupportsBle()) return false
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE))
+            return false
 
         val adapter = btAdapter ?: return false
         if (!adapter.isEnabled) {
             enableBt.launch(
-                if (Build.VERSION.SDK_INT >= 33)
-                    Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
-                else
-                    Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)
+                Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)
             )
             return false
         }
 
         if (!hasNearbyDevicesPermissions()) {
             requestPerms.launch(PermissionHelper.required())
-            return false
-        }
-
-        if (!hasNotificationsPermission()) {
-            maybeRequestNotifications()
             return false
         }
 
@@ -261,13 +215,6 @@ class MainActivity : AppCompatActivity() {
                         this, Manifest.permission.BLUETOOTH_CONNECT
                     ) == PackageManager.PERMISSION_GRANTED
         } else true
-
-    private fun hasNotificationsPermission(): Boolean =
-        if (Build.VERSION.SDK_INT >= 33)
-            ContextCompat.checkSelfPermission(
-                this, Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-        else true
 
     private fun maybeRequestNotifications() {
         if (Build.VERSION.SDK_INT >= 33 &&

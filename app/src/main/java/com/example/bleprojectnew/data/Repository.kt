@@ -1,9 +1,9 @@
 package com.example.bleprojectnew.data
-import com.example.bleprojectnew.data.dtn.DTNManager
 
 import android.bluetooth.BluetoothAdapter
 import android.util.Log
 import com.example.bleprojectnew.ble.*
+import com.example.bleprojectnew.data.dtn.DTNManager
 import kotlinx.coroutines.*
 
 private const val TAG = "MeshRepo"
@@ -15,35 +15,34 @@ class Repository(adapter: BluetoothAdapter) {
 
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
 
-    /** DTN brain */
+    // ✅ DTN brain (INSTANCE, not static)
     private val dtnManager = DTNManager(
         scope = scope,
-        advertise = { bytes : ByteArray ->
+        advertise = { bytes ->
             advertiser.update(bytes)
         }
     )
 
-    /** UI callback */
+    /** UI callback (fires ONLY on first delivery) */
     var onPayload: ((Frame) -> Unit)? = null
 
     fun startMesh() {
         Log.d(TAG, "Mesh start")
 
-        // Start DTN scheduler
+        // ✅ start DTN scheduler
         dtnManager.start()
 
-        // Start BLE scanning
+        // ✅ BLE scan → DTN
         scanner.start { bytes ->
             val frame = FrameCodec.parse(bytes) ?: return@start
 
             scope.launch {
                 val delivered = dtnManager.onReceive(frame)
                 if (delivered) {
-                    onPayload?.invoke(frame)   // ✅ UI fires ONCE
+                    onPayload?.invoke(frame)
                 }
             }
         }
-
     }
 
     fun stopMesh() {
@@ -56,15 +55,13 @@ class Repository(adapter: BluetoothAdapter) {
         scope.coroutineContext.cancelChildren()
     }
 
-    /** Inject local payload into DTN (same pipeline as remote frames) */
+    /** Inject local payload into DTN */
     fun inject(payload: ByteArray, ttl: Int = 4, priority: Int = 1) {
         val frameBytes = FrameCodec.make(payload, ttl, priority)
         val frame = FrameCodec.parse(frameBytes) ?: return
 
-        // ✅ FIX: pass only frame
         dtnManager.inject(frame)
 
         Log.d(TAG, "INJECT id=${frame.id} ttl=$ttl prio=$priority")
     }
-
 }

@@ -34,7 +34,7 @@ class DTNManager(
     private val JITTER_MS = 200L
     private val P_PERSISTENCE = 0.7
 
-    // 🔑 FIX: payload-aware dedup
+    // 🔑 payload-aware dedup
     private fun dedupKey(frame: Frame): Long {
         return (frame.id.toLong() shl 32) xor frame.payload.contentHashCode().toLong()
     }
@@ -68,6 +68,7 @@ class DTNManager(
         return true
     }
 
+    /** 🔥 FIXED: force first transmit */
     fun inject(frame: Frame) {
         scope.launch {
             mutex.withLock {
@@ -81,6 +82,9 @@ class DTNManager(
                     )
                 )
             }
+
+            // 🔥 CRITICAL FIX: ensure at least one TX
+            transmitOnce()
         }
     }
 
@@ -115,17 +119,24 @@ class DTNManager(
 
         advertise(bytes)
         bundle.lastTxAt = System.currentTimeMillis()
+
+        Log.d("DTN", "TX id=${bundle.frameId}")
     }
 
     private suspend fun pickNextBundle(): DTNBundle? = mutex.withLock {
         queue.values
             .filter { it.ttl > 0 }
-            .sortedWith(compareByDescending<DTNBundle> { it.priority }.thenBy { it.lastTxAt })
+            .sortedWith(
+                compareByDescending<DTNBundle> { it.priority }
+                    .thenBy { it.lastTxAt }
+            )
             .firstOrNull()
     }
 
     private fun enqueueInternal(bundle: DTNBundle) {
-        if (queue.size >= maxQueueSize) queue.remove(queue.entries.first().key)
+        if (queue.size >= maxQueueSize) {
+            queue.remove(queue.entries.first().key)
+        }
         queue[bundle.frameId] = bundle
     }
 

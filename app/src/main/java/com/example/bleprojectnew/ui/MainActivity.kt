@@ -7,7 +7,6 @@ import android.content.*
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -51,31 +50,16 @@ class MainActivity : AppCompatActivity() {
 
             when (bytes[0]) {
 
-                // ✅ CONTROL GPS REF (NO DTN)
-                PacketType.GPS_REF_CTRL -> {
-                    ReferenceCodec.decode(bytes)?.let { (lat, lon) ->
-                        GpsReferenceManager.updateIfBetter(
-                            lat, lon, System.currentTimeMillis()
-                        )
-                        binding.textLogs.append(
-                            "📌 GPS REF CTRL RX: $lat, $lon\n"
-                        )
-                    } ?: binding.textLogs.append(
-                        "❌ GPS REF CTRL decode failed\n"
-                    )
-                }
-
-                // ⬇️ DTN PAYLOADS
                 PacketType.TEXT -> {
                     TextCodec.decode(bytes)?.let {
                         binding.textLogs.append("📨 RX TEXT: $it\n")
                     } ?: binding.textLogs.append("❌ TEXT decode failed\n")
                 }
 
-                PacketType.GPS_REL -> {
-                    RelativeGpsCodec.decode(bytes)?.let { (lat, lon) ->
-                        binding.textLogs.append("📍 GPS REL RX: $lat, $lon\n")
-                    } ?: binding.textLogs.append("❌ GPS REL decode failed\n")
+                PacketType.GPS -> {
+                    GpsCodec.decode(bytes)?.let { (lat, lon) ->
+                        binding.textLogs.append("📍 RX GPS: $lat, $lon\n")
+                    } ?: binding.textLogs.append("❌ GPS decode failed\n")
                 }
 
                 else -> {
@@ -98,7 +82,7 @@ class MainActivity : AppCompatActivity() {
         binding.textStatusValue.text = getString(R.string.status_idle)
         requestPerms.launch(PermissionHelper.required())
 
-        // ▶ START
+        // ▶ START MESH
         binding.btnStart.setOnClickListener {
             if (!ensureAllPreconditions()) return@setOnClickListener
             MeshForegroundService.start(this)
@@ -107,7 +91,7 @@ class MainActivity : AppCompatActivity() {
             binding.textLogs.append("▶ Mesh started\n")
         }
 
-        // ⏹ STOP
+        // ⏹ STOP MESH
         binding.btnStop.setOnClickListener {
             MeshForegroundService.stop(this)
             meshStarted = false
@@ -143,25 +127,36 @@ class MainActivity : AppCompatActivity() {
                         return@runOnUiThread
                     }
 
-                    val lat = loc.latitude
-                    val lon = loc.longitude
+                    val packet = GpsCodec.encode(
+                        loc.latitude,
+                        loc.longitude
+                    )
 
-                    // ✅ CONTROL GPS REFERENCE (ONE-TIME)
-                    // 🔧 FIX: GPS reference uses CONTROL plane
-                    if (!GpsReferenceManager.isSet()) {
-                        MeshForegroundService.sendControl(
-                            this,
-                            ReferenceCodec.encode(lat, lon)
-                        )
-                        binding.textLogs.append("📌 GPS REF CTRL sent\n")
-                    }
-
-                    // DTN relative GPS stays SAME
-                    RelativeGpsCodec.encode(lat, lon)?.let {
-                        MeshForegroundService.inject(this, it, ttl = 4)
-                    }
+                    MeshForegroundService.inject(this, packet, ttl = 4)
+                    binding.textLogs.append("📍 GPS sent\n")
                 }
             }
+        }
+
+        // 📨 SEND TEXT
+        binding.btnSendText.setOnClickListener {
+
+            if (!meshStarted) {
+                Toast.makeText(this, "Start mesh first", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+
+            val text = binding.editPayload.text.toString().trim()
+            if (text.isEmpty()) {
+                Toast.makeText(this, "Enter text payload", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+
+            val packet = TextCodec.encode(text)
+            MeshForegroundService.inject(this, packet, ttl = 4)
+
+            binding.textLogs.append("📨 TEXT sent: $text\n")
+            binding.editPayload.text?.clear()
         }
     }
 

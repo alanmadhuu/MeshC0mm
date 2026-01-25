@@ -15,7 +15,6 @@ class Repository(adapter: BluetoothAdapter) {
 
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
 
-    // ✅ DTN brain (INSTANCE, not static)
     private val dtnManager = DTNManager(
         scope = scope,
         advertise = { bytes ->
@@ -23,16 +22,19 @@ class Repository(adapter: BluetoothAdapter) {
         }
     )
 
-    /** UI callback (fires ONLY on first delivery) */
+    /** UI callback */
     var onPayload: ((Frame) -> Unit)? = null
 
     fun startMesh() {
         Log.d(TAG, "Mesh start")
 
-        // ✅ start DTN scheduler
+        // 🔥 start advertising once
+        advertiser.update(ByteArray(0))
+
+        // start DTN scheduler
         dtnManager.start()
 
-        // ✅ BLE scan → DTN
+        // scan → DTN
         scanner.start { bytes ->
             val frame = FrameCodec.parse(bytes) ?: return@start
 
@@ -55,10 +57,13 @@ class Repository(adapter: BluetoothAdapter) {
         scope.coroutineContext.cancelChildren()
     }
 
-    /** Inject local payload into DTN */
+    /** 🔥 FIXED: local echo + DTN inject */
     fun inject(payload: ByteArray, ttl: Int = 4, priority: Int = 1) {
         val frameBytes = FrameCodec.make(payload, ttl, priority)
         val frame = FrameCodec.parse(frameBytes) ?: return
+
+        // 🔥 LOCAL DELIVERY (UI feedback)
+        onPayload?.invoke(frame)
 
         dtnManager.inject(frame)
 

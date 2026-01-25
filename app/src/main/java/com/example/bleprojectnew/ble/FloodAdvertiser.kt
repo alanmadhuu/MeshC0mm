@@ -3,23 +3,20 @@ package com.example.bleprojectnew.ble
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.le.*
-import android.os.ParcelUuid
 import android.util.Log
-import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 class FloodAdvertiser(adapter: BluetoothAdapter) {
 
-    private val advertiser: BluetoothLeAdvertiser? = adapter.bluetoothLeAdvertiser
-    private val svcUuid =
-        ParcelUuid(UUID.fromString("f3641400-00b0-4240-ba50-05ca45bf8abc"))
+    private val advertiser: BluetoothLeAdvertiser? =
+        adapter.bluetoothLeAdvertiser
 
     private var advSet: AdvertisingSet? = null
     private val isAdvertising = AtomicBoolean(false)
 
     companion object {
         private const val TAG = "MeshAdv"
-        private const val MAX_SCAN_RSP_PAYLOAD = 13
+        const val COMPANY_ID = 0x1234
     }
 
     private fun params() =
@@ -32,12 +29,22 @@ class FloodAdvertiser(adapter: BluetoothAdapter) {
 
     // ================= DTN PATH =================
 
+    /**
+     * Update advertising payload.
+     * If advertising is not running yet, it will be started automatically.
+     */
     @SuppressLint("MissingPermission")
     fun update(bytes: ByteArray) {
+        if (!isAdvertising.get()) {
+            Log.d(TAG, "Advertising not active, starting now")
+            start(bytes)
+            return
+        }
+
         val s = advSet ?: return
 
         val scanRsp = AdvertiseData.Builder()
-            .addServiceData(svcUuid, bytes.safeClamp(MAX_SCAN_RSP_PAYLOAD))
+            .addManufacturerData(COMPANY_ID, bytes)
             .setIncludeDeviceName(false)
             .setIncludeTxPowerLevel(false)
             .build()
@@ -50,23 +57,14 @@ class FloodAdvertiser(adapter: BluetoothAdapter) {
         }
     }
 
-    // ================= CONTROL PLANE =================
+    // ================= START =================
 
     @SuppressLint("MissingPermission")
-    fun sendControl(bytes: ByteArray) {
+    private fun start(bytes: ByteArray) {
         val a = advertiser ?: return
 
         val primary = AdvertiseData.Builder()
-            .addServiceUuid(svcUuid)
-            .setIncludeDeviceName(false)
-            .setIncludeTxPowerLevel(false)
-            .build()
-
-        val scanRsp = AdvertiseData.Builder()
-            .addServiceData(
-                svcUuid,
-                bytes.safeClamp(MAX_SCAN_RSP_PAYLOAD) // ✅ CRITICAL FIX
-            )
+            .addManufacturerData(COMPANY_ID, bytes)
             .setIncludeDeviceName(false)
             .setIncludeTxPowerLevel(false)
             .build()
@@ -74,34 +72,41 @@ class FloodAdvertiser(adapter: BluetoothAdapter) {
         a.startAdvertisingSet(
             params(),
             primary,
-            scanRsp,
+            null,
             null,
             null,
             object : AdvertisingSetCallback() {
+
                 override fun onAdvertisingSetStarted(
                     set: AdvertisingSet?,
                     txPower: Int,
                     status: Int
                 ) {
+                    if (status != AdvertisingSetCallback.ADVERTISE_SUCCESS) {
+                        Log.w(TAG, "Advertising start failed status=$status")
+                        return
+                    }
+
                     advSet = set
-                    Log.d(TAG, "GPS REF advertised (len=${bytes.size})")
+                    isAdvertising.set(true)
+                    Log.d(TAG, "Advertising started")
                 }
 
-                override fun onAdvertisingSetStopped(advertisingSet: AdvertisingSet?) {
+                override fun onAdvertisingSetStopped(
+                    advertisingSet: AdvertisingSet?
+                ) {
                     advSet = null
                     isAdvertising.set(false)
+                    Log.d(TAG, "Advertising stopped")
                 }
             }
         )
     }
 
+    // ================= STOP =================
+
     fun stop() {
         advSet = null
         isAdvertising.set(false)
     }
-
-    // ================= HELPERS =================
-
-    private fun ByteArray.safeClamp(max: Int): ByteArray =
-        if (size > max) copyOf(max) else this
 }

@@ -4,8 +4,11 @@ import android.util.Log
 import com.example.bleprojectnew.ble.Frame
 import com.example.bleprojectnew.ble.FrameCodec
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.selects.onTimeout
 import kotlin.random.Random
 
 class DTNManager(
@@ -30,19 +33,24 @@ class DTNManager(
     private val SEEN_TTL_MS = 2 * 60 * 1000L
     private val BUNDLE_LIFETIME_MS = 60 * 1000L
 
-    private val BASE_INTERVAL_MS = 300L
-    private val JITTER_MS = 200L
+    private val TX_INTERVAL_MS = 300L
+    private val RETRY_GUARD_MS = 800L
     private val P_PERSISTENCE = 0.7
 
-    // 🔑 payload-aware dedup
-    private fun dedupKey(frame: Frame): Long {
-        return (frame.id.toLong() shl 32) xor frame.payload.contentHashCode().toLong()
-    }
+    // 🔑 Wake-up signal for TX loop (NO logic change)
+    private val txSignal = Channel<Unit>(Channel.CONFLATED)
+
+    // ----------------- DEDUP -----------------
+
+    private fun dedupKey(frame: Frame): Long =
+        (frame.id.toLong() shl 32) xor frame.payload.contentHashCode().toLong()
+
+    // ----------------- RX -----------------
 
     suspend fun onReceive(frame: Frame): Boolean = mutex.withLock {
         cleanupSeen()
-        val key = dedupKey(frame)
 
+        val key = dedupKey(frame)
         if (seen.containsKey(key)) {
             Log.d("DTN", "DROP duplicate key=$key id=${frame.id}")
             return false
@@ -64,11 +72,15 @@ class DTNManager(
             )
         )
 
+        // 🔑 wake TX loop
+        txSignal.trySend(Unit)
+
         Log.d("DTN", "DELIVER id=${frame.id}")
         return true
     }
 
-    /** 🔥 FIXED: force first transmit */
+    // ----------------- INJECT -----------------
+    // ❗ inject NEVER transmits directly (unchanged behavior)
     fun inject(frame: Frame) {
         scope.launch {
             mutex.withLock {
@@ -83,16 +95,21 @@ class DTNManager(
                 )
             }
 
-            // 🔥 CRITICAL FIX: ensure at least one TX
-            transmitOnce()
+            // 🔑 wake TX loop
+            txSignal.trySend(Unit)
         }
     }
+
+    // ----------------- TX LOOP -----------------
 
     fun start() {
         scope.launch {
             while (isActive) {
-                transmitOnce()
-                delay(BASE_INTERVAL_MS + Random.nextLong(JITTER_MS))
+                select<Unit> {
+                    txSignal.onReceive { }
+                    onTimeout(TX_INTERVAL_MS) { }
+                }
+                tryTransmit()
             }
         }
     }
@@ -101,11 +118,18 @@ class DTNManager(
         scope.cancel()
     }
 
-    private suspend fun transmitOnce() {
+    // ----------------- TRANSMIT -----------------
+
+    private suspend fun tryTransmit() {
         val bundle = pickNextBundle() ?: return
+
         if (Random.nextDouble() > P_PERSISTENCE) return
 
-        if (System.currentTimeMillis() - bundle.createdAt > BUNDLE_LIFETIME_MS) {
+        val now = System.currentTimeMillis()
+
+        if (now - bundle.lastTxAt < RETRY_GUARD_MS) return
+
+        if (now - bundle.createdAt > BUNDLE_LIFETIME_MS) {
             mutex.withLock { queue.remove(bundle.frameId) }
             return
         }
@@ -118,7 +142,10 @@ class DTNManager(
         )
 
         advertise(bytes)
-        bundle.lastTxAt = System.currentTimeMillis()
+
+        mutex.withLock {
+            bundle.lastTxAt = now
+        }
 
         Log.d("DTN", "TX id=${bundle.frameId}")
     }

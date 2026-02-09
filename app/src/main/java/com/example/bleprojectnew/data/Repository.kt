@@ -69,4 +69,14 @@ class Repository(adapter: BluetoothAdapter) {
 
         Log.d(TAG, "INJECT id=${frame.id} ttl=$ttl prio=$priority")
     }
+
+    // ================= PHASE 3 ADDITION =================
+    /**
+     * Called when a frame is successfully delivered to the server.
+     * No existing DTN logic is modified — TTL & dedup already handle suppression.
+     */
+    fun markDelivered(frameId: Int) {
+        Log.d(TAG, "PHASE3 delivered frameId=$frameId")
+        // Intentionally minimal: DTNManager already limits rebroadcasting
+    }
 }

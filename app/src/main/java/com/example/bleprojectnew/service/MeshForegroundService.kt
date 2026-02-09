@@ -8,7 +8,9 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import com.example.bleprojectnew.R
 import com.example.bleprojectnew.data.Repository
+import com.example.bleprojectnew.network.InternetFallbackManager
 
 class MeshForegroundService : Service() {
 
@@ -35,7 +37,6 @@ class MeshForegroundService : Service() {
             )
         }
 
-        /** 🔥 FIX: use startService, not startForegroundService */
         fun inject(context: Context, bytes: ByteArray, ttl: Int) {
             context.startService(
                 Intent(context, MeshForegroundService::class.java)
@@ -51,14 +52,33 @@ class MeshForegroundService : Service() {
     }
 
     private var repo: Repository? = null
+    private var fallbackManager: InternetFallbackManager? = null
+
+    // ✅ CREATE CHANNEL
+    override fun onCreate() {
+        super.onCreate()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "BLE Mesh Service",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            channel.description = "BLE Mesh foreground service"
+
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(channel)
+        }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
 
-        // 🔔 Foreground notification (only once is fine)
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .setContentTitle(applicationInfo.loadLabel(packageManager))
-            .setContentText("BLE mesh running")
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("BLE Mesh Active")
+            .setContentText("Mesh network running")
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
             .build()
 
@@ -72,16 +92,28 @@ class MeshForegroundService : Service() {
             startForeground(NOTIF_ID, notification)
         }
 
-        // 🔥 Ensure repo is ready BEFORE handling inject
         if (repo == null) {
             repo = Repository(adapter).also { r ->
+
+                fallbackManager = InternetFallbackManager(
+                    context = this,
+                    deviceId = Build.MODEL,
+                    markDelivered = { frameId ->
+                        r.markDelivered(frameId)
+                    }
+                )
+
                 r.onPayload = { frame ->
+
                     sendBroadcast(
                         Intent(ACTION_MESH_PAYLOAD)
                             .setPackage(packageName)
                             .putExtra("bytes", frame.payload)
                     )
+
+                    fallbackManager?.onFrameReceived(frame)
                 }
+
                 r.startMesh()
             }
         }
@@ -99,6 +131,7 @@ class MeshForegroundService : Service() {
     override fun onDestroy() {
         repo?.stopMesh()
         repo = null
+        fallbackManager = null
         super.onDestroy()
     }
 

@@ -1,6 +1,7 @@
 package com.example.bleprojectnew.network
 
 import android.content.Context
+import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.example.bleprojectnew.util.GpsCodec
@@ -23,28 +24,35 @@ class UploadWorker(
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
 
-        try {
+        val frameId = inputData.getInt("frame_id", -1)
 
-            // Raw BLE packet bytes
-            val bytes = inputData.getByteArray("packet")
+        try {
+            Log.d("UploadWorker", "Worker started for frame $frameId")
+
+            val bytes = inputData.getByteArray("payload")
                 ?: return@withContext Result.failure()
+
+            if (bytes.isEmpty()) {
+                Log.e("UploadWorker", "Empty payload")
+                return@withContext Result.failure()
+            }
 
             // 🔹 Check packet type
             if (bytes[0] != PacketType.GPS) {
-                // Ignore non-GPS packets
+                Log.d("UploadWorker", "Non-GPS packet ignored")
                 return@withContext Result.success()
             }
 
-            // 🔹 Decode GPS packet
+            // 🔹 Decode GPS
             val gps = GpsCodec.decode(bytes)
                 ?: return@withContext Result.failure()
 
             val (latitude, longitude) = gps
 
-            // 🔹 Build server JSON
             val json = JSONObject().apply {
                 put("message_id", UUID.randomUUID().toString())
-                put("device_id", android.os.Build.MODEL)
+                put("frame_id", frameId)
+                put("device_id", inputData.getString("device_id"))
                 put("latitude", latitude)
                 put("longitude", longitude)
                 put("timestamp", System.currentTimeMillis() / 1000)
@@ -60,13 +68,20 @@ class UploadWorker(
 
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
+                    Log.e("UploadWorker", "Server error ${response.code}")
                     return@withContext Result.retry()
                 }
             }
 
+            Log.d("UploadWorker", "Upload success for frame $frameId")
+
+            // 🔥 Mark delivered ONLY after ACK
+            DeliveryBridge.onDelivered?.invoke(frameId)
+
             Result.success()
 
         } catch (e: Exception) {
+            Log.e("UploadWorker", "Upload failed", e)
             Result.retry()
         }
     }

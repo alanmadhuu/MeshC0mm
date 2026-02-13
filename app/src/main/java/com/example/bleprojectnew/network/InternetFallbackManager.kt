@@ -1,45 +1,36 @@
-
 package com.example.bleprojectnew.network
 
 import android.content.Context
-import android.util.Base64
+import android.util.Log
 import androidx.work.*
 import com.example.bleprojectnew.ble.Frame
-import com.example.bleprojectnew.util.GpsCodec
 import java.util.concurrent.TimeUnit
 
 class InternetFallbackManager(
     private val context: Context,
-    private val deviceId: String,
-    private val markDelivered: (Int) -> Unit
+    private val deviceId: String
 ) {
 
-    private val networkMonitor = NetworkStateMonitor(context)
-
     fun onFrameReceived(frame: Frame) {
-        if (!networkMonitor.isOnline()) return
-        tryUpload(frame)
-    }
 
-    private fun tryUpload(frame: Frame) {
-
-        val json = GpsCodec.decode(frame.payload)
-
-        val payloadBase64 =
-            Base64.encodeToString(frame.payload, Base64.NO_WRAP)
+        Log.d("IFM", "Frame ${frame.id} queued for internet fallback")
 
         val input = workDataOf(
             "frame_id" to frame.id,
             "device_id" to deviceId,
             "ttl" to frame.ttl,
             "priority" to frame.priority,
-            "payload_b64" to payloadBase64,
-            "json" to json.toString()
+            "payload" to frame.payload
         )
+
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
 
         val request =
             OneTimeWorkRequestBuilder<UploadWorker>()
                 .setInputData(input)
+                .setConstraints(constraints)
                 .setBackoffCriteria(
                     BackoffPolicy.EXPONENTIAL,
                     30,
@@ -53,7 +44,5 @@ class InternetFallbackManager(
                 ExistingWorkPolicy.KEEP,
                 request
             )
-
-        markDelivered(frame.id)
     }
 }

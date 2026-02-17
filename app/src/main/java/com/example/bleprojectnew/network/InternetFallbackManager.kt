@@ -32,8 +32,8 @@ class InternetFallbackManager(
                 .setInputData(input)
                 .setConstraints(constraints)
                 .setBackoffCriteria(
-                    BackoffPolicy.EXPONENTIAL,
-                    30,
+                    BackoffPolicy.LINEAR,     // ✅ CHANGED
+                    10,
                     TimeUnit.SECONDS
                 )
                 .build()
@@ -41,7 +41,7 @@ class InternetFallbackManager(
         WorkManager.getInstance(context)
             .enqueueUniqueWork(
                 "upload_${frame.id}",
-                ExistingWorkPolicy.KEEP,
+                ExistingWorkPolicy.REPLACE,
                 request
             )
     }

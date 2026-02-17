@@ -13,7 +13,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.util.UUID
 
 class UploadWorker(
     appContext: Context,
@@ -45,12 +44,14 @@ class UploadWorker(
 
             // 🔹 Decode GPS
             val gps = GpsCodec.decode(bytes)
-                ?: return@withContext Result.failure()
+                ?: return@withContext Result.retry()
 
             val (latitude, longitude) = gps
 
             val json = JSONObject().apply {
-                put("message_id", UUID.randomUUID().toString())
+                // ✅ CHANGED: stable ID instead of random UUID
+                put("message_id", frameId.toString())
+
                 put("frame_id", frameId)
                 put("device_id", inputData.getString("device_id"))
                 put("latitude", latitude)

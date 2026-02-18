@@ -8,12 +8,16 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import com.example.bleprojectnew.R
 import com.example.bleprojectnew.data.Repository
+import com.example.bleprojectnew.network.DeliveryBridge
+import com.example.bleprojectnew.network.InternetFallbackManager
 
 class MeshForegroundService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "mesh_fgs_channel"
+        private const val CHANNEL_NAME = "Mesh Foreground Service"
         private const val NOTIF_ID = 1001
 
         private const val ACTION_INJECT = "mesh.inject"
@@ -22,6 +26,9 @@ class MeshForegroundService : Service() {
 
         const val ACTION_MESH_PAYLOAD =
             "com.example.bleprojectnew.MESH_PAYLOAD"
+
+        private var fallback: InternetFallbackManager? = null
+
 
         fun start(context: Context) {
             context.startForegroundService(
@@ -35,7 +42,6 @@ class MeshForegroundService : Service() {
             )
         }
 
-        /** 🔥 FIX: use startService, not startForegroundService */
         fun inject(context: Context, bytes: ByteArray, ttl: Int) {
             context.startService(
                 Intent(context, MeshForegroundService::class.java)
@@ -52,14 +58,33 @@ class MeshForegroundService : Service() {
 
     private var repo: Repository? = null
 
+    // ✅ FIX: Create notification channel before startForeground
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                CHANNEL_NAME,
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Foreground service for BLE mesh networking"
+            }
+
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(channel)
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
 
-        // 🔔 Foreground notification (only once is fine)
+        // ✅ MUST create channel before building notification
+        createNotificationChannel()
+
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(R.drawable.ic_launcher_foreground) // safer than system icon
             .setContentTitle(applicationInfo.loadLabel(packageManager))
             .setContentText("BLE mesh running")
             .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -74,16 +99,34 @@ class MeshForegroundService : Service() {
 
         // 🔥 Ensure repo is ready BEFORE handling inject
         if (repo == null) {
+            fallback = InternetFallbackManager(
+                context = this,
+                deviceId = android.os.Build.MODEL
+            )
+
             repo = Repository(adapter).also { r ->
+
                 r.onPayload = { frame ->
+
+                    // 1️⃣ UI broadcast (existing behavior)
                     sendBroadcast(
                         Intent(ACTION_MESH_PAYLOAD)
                             .setPackage(packageName)
                             .putExtra("bytes", frame.payload)
                     )
+
+                    // 2️⃣ Internet fallback trigger (NEW)
+                    fallback?.onFrameReceived(frame)
                 }
+
                 r.startMesh()
             }
+
+        }
+
+        DeliveryBridge.onDelivered = { frameId ->
+            Log.d("DeliveryBridge", "Frame $frameId delivered to server")
+            repo?.markDelivered(frameId)
         }
 
         if (intent?.action == ACTION_INJECT) {

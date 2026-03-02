@@ -1,7 +1,7 @@
 [versions]
 # Tooling
 agp = "8.12.0"
-kotlin = "2.2.0"         # works with Gradle 8.13; safe to upgrade from 2.0.21
+kotlin = "2.2.0"
 
 # AndroidX / Google
 coreKtx = "1.17.0"
@@ -22,11 +22,11 @@ junit = "4.13.2"
 androidxJunit = "1.3.0"
 espresso = "3.7.0"
 
-# Desugaring for Java 21
+# Desugaring
 desugar = "2.1.5"
 
+
 [libraries]
-# Your existing UI/test aliases (names map to libs.androidx.core.ktx, libs.androidx.espresso.core, etc.)
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
 material = { group = "com.google.android.material", name = "material", version.ref = "material" }
@@ -34,19 +34,18 @@ junit = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "androidxJunit" }
 androidx-espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "espresso" }
 
-# GPS + WorkManager + networking
 play-services-location = { group = "com.google.android.gms", name = "play-services-location", version.ref = "playLocation" }
 work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "work" }
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
 
-# Nordic BLE / Mesh
 nordic-mesh = { group = "no.nordicsemi.android", name = "mesh", version.ref = "nordicMesh" }
 nordic-ble = { group = "no.nordicsemi.android", name = "ble", version.ref = "nordicBle" }
 nordic-ble-ktx = { group = "no.nordicsemi.android", name = "ble-ktx", version.ref = "nordicBle" }
 
-# Desugaring
 desugar-jdk = { group = "com.android.tools", name = "desugar_jdk_libs", version.ref = "desugar" }
+
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
